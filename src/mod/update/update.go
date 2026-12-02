@@ -69,6 +69,11 @@ func RunConfigUpdate(fromVersion int, toVersion int) {
 }
 
 func GetVersionIntFromVersionNumber(version string) int {
+	// A downstream build carries a suffix after the release number (3.3.5-cmc1). Without this cut the suffix made the
+	// number unparsable (0), and the config upgrade of the release the build is made from was skipped.
+	if i := strings.IndexAny(version, "-+"); i >= 0 {
+		version = version[:i]
+	}
 	versionNumberOnly := strings.ReplaceAll(version, ".", "")
 	versionInt, _ := strconv.Atoi(versionNumberOnly)
 	return versionInt
