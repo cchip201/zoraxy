@@ -44,7 +44,7 @@ import (
 const (
 	/* Build Constants */
 	SYSTEM_NAME    = "Zoraxy"
-	SYSTEM_VERSION = "3.3.5-cmc4"
+	SYSTEM_VERSION = "3.3.5-cmc5"
 
 	/* System Constants */
 	WEBSERV_DEFAULT_PORT         = 5487

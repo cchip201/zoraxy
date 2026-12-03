@@ -16,6 +16,7 @@ func TestGetVersionIntFromVersionNumber(t *testing.T) {
 		{"ShouldIgnoreSecondSuffix", "3.3.5-cmc2", 335},
 		{"ShouldIgnoreThirdSuffix", "3.3.5-cmc3", 335},
 		{"ShouldIgnoreFourthSuffix", "3.3.5-cmc4", 335},
+		{"ShouldIgnoreFifthSuffix", "3.3.5-cmc5", 335},
 		{"ShouldIgnoreBuildMetadata", "3.3.5+local", 335},
 	}
 
