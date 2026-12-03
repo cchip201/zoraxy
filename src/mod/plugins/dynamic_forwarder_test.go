@@ -215,7 +215,9 @@ func TestHandleDynamicRoute_BodyPrefixWithTheOneSniffCall(t *testing.T) {
 	body := strings.Repeat("0123456789", 200) // 2000 bytes, prefix is 1024
 	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader(body))
-	if handled, _ := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled {
+	gw, done := guardFront(p, rec, req)
+	defer done()
+	if handled, _ := p.HandleDynamicRoute(gw, req, "203.0.113.5"); !handled {
 		t.Fatal("accept must be handled")
 	}
 	if len(calls) != 1 {
@@ -243,7 +245,9 @@ func TestHandleDynamicRoute_BodyThenDeny(t *testing.T) {
 
 	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader("user=admin' OR 1=1--"))
-	if handled, denial := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled || denial == nil {
+	gw, done := guardFront(p, rec, req)
+	defer done()
+	if handled, denial := p.HandleDynamicRoute(gw, req, "203.0.113.5"); !handled || denial == nil {
 		t.Fatal("a deny based on the body must be handled and reported")
 	}
 	if rec.Code != http.StatusForbidden || *ingressHits != 0 {
@@ -261,7 +265,9 @@ func TestHandleDynamicRoute_BodyThenSkipKeepsBodyForUpstream(t *testing.T) {
 
 	body := strings.Repeat("x", 5000)
 	req := httptest.NewRequest("POST", "http://example.com/upload", strings.NewReader(body))
-	if handled, _ := p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5"); handled {
+	gw, done := guardFront(p, newRecorder(), req)
+	defer done()
+	if handled, _ := p.HandleDynamicRoute(gw, req, "203.0.113.5"); handled {
 		t.Fatal("skip must not be handled")
 	}
 	rest, err := io.ReadAll(req.Body)
@@ -315,7 +321,9 @@ func TestHandleDynamicRoute_BodyPrefixAtTheLimitEdges(t *testing.T) {
 			if chunked {
 				req.ContentLength = -1 // what the server sets for Transfer-Encoding: chunked
 			}
-			if handled, _ := p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5"); handled {
+			gw, done := guardFront(p, newRecorder(), req)
+			handled, _ := p.HandleDynamicRoute(gw, req, "203.0.113.5")
+			if handled {
 				t.Fatalf("n=%d chunked=%v: skip must not be handled", n, chunked)
 			}
 			want := min(n, 1024)
@@ -325,6 +333,7 @@ func TestHandleDynamicRoute_BodyPrefixAtTheLimitEdges(t *testing.T) {
 			if rest, err := io.ReadAll(req.Body); err != nil || string(rest) != body {
 				t.Fatalf("n=%d chunked=%v: upstream got %d of %d bytes (err=%v)", n, chunked, len(rest), n, err)
 			}
+			done()
 		}
 	}
 }
@@ -352,7 +361,9 @@ func TestHandleDynamicRoute_AbortedUploadIsAnsweredNotForwarded(t *testing.T) {
 	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", nil)
 	req.Body, req.ContentLength = &failingBody{}, 5000
-	if handled, denial := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled || denial != nil {
+	gw, done := guardFront(p, rec, req)
+	defer done()
+	if handled, denial := p.HandleDynamicRoute(gw, req, "203.0.113.5"); !handled || denial != nil {
 		t.Fatalf("an aborted upload must be answered by Zoraxy, got handled=%v denial=%v", handled, denial)
 	}
 	if rec.Code != http.StatusBadRequest || sniffed != 0 || *ingressHits != 0 {

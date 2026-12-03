@@ -112,6 +112,12 @@ type IntroSpect struct {
 		requests of routes tagged for the plugin are read, and the number of
 		sniff calls in flight per plugin is capped (64, fewer for a large
 		prefix); a request beyond the cap is passed on without being sniffed.
+		The same goes for the requests that wait for their prefix (1024, fewer
+		for a large prefix); the wait does not use up the sniff call slots.
+		An answer that is sent while the client's body has not been read to its
+		end (an early 401, a refused upstream, a deny) closes the HTTP/1.x
+		connection after it, so the rest of an upload is never read as the next
+		request.
 	*/
 	DynamicCaptureSniffBodyKB int `json:"dynamic_capture_sniff_body_kb,omitempty"`
 

@@ -46,14 +46,17 @@ func serveThrough(t *testing.T, p *Plugin, results chan<- [2]any) string {
 
 // No deadline is ever put on the client connection for the sniff: a deadline
 // that expires makes net/http cancel the request, which is what answered a slow
-// uploader 408. The prefix is waited for, not timed out.
+// uploader 408. The prefix is waited for, not timed out. (A deadline is set only
+// when the request is over and its body was left unread: sniff_guard_test.go.)
 func TestSniffNeverPutsADeadlineOnTheConnection(t *testing.T) {
 	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotImplemented) })
 	defer stop()
 	p.Spec.DynamicCaptureSniffBodyKB = 1
 	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/upload", strings.NewReader(strings.Repeat("a", 5000)))
-	p.HandleDynamicRoute(rec, req, "203.0.113.5")
+	gw, done := guardFront(p, rec, req)
+	defer done()
+	p.HandleDynamicRoute(gw, req, "203.0.113.5")
 	if len(rec.deadlines) != 0 {
 		t.Fatalf("the sniff put %d read deadline(s) on the connection: %v", len(rec.deadlines), rec.deadlines)
 	}
@@ -87,7 +90,9 @@ func TestSniffBodyIsReadWhateverTheWriterSupports(t *testing.T) {
 	body := &countingReadCloser{r: strings.NewReader(strings.Repeat("a", 3000))}
 	req := httptest.NewRequest("POST", "http://example.com/upload", nil)
 	req.Body, req.ContentLength = body, 3000
-	p.HandleDynamicRoute(httptest.NewRecorder(), req, "203.0.113.5") // a plain recorder: no deadline support
+	gw, done := guardFront(p, httptest.NewRecorder(), req) // a plain recorder: no deadline support
+	defer done()
+	p.HandleDynamicRoute(gw, req, "203.0.113.5")
 	if body.n.Load() != 3000 {
 		t.Fatalf("%d of 3000 body bytes were read", body.n.Load())
 	}
@@ -108,7 +113,9 @@ func TestSniffBodySizeCap(t *testing.T) {
 	big := &countingReadCloser{r: io.LimitReader(zeroReader{}, 8<<20)}
 	req := httptest.NewRequest("POST", "http://example.com/upload", nil)
 	req.Body, req.ContentLength = big, -1
-	p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5")
+	gw, done := guardFront(p, newRecorder(), req)
+	defer done()
+	p.HandleDynamicRoute(gw, req, "203.0.113.5")
 	if !got.BodyTruncated || len(got.Body) != 1<<20 {
 		t.Fatalf("prefix is %d bytes (truncated=%v), want exactly the 1 MiB cap", len(got.Body), got.BodyTruncated)
 	}
@@ -274,9 +281,11 @@ func TestNothingIsReadForRoutesNotTaggedForThePlugin(t *testing.T) {
 		body := &countingReadCloser{r: strings.NewReader(strings.Repeat("a", 4000))}
 		req := httptest.NewRequest("POST", "http://example.com/upload", nil)
 		req.Body, req.ContentLength = body, 4000
-		if handled, _ := m.HandleRoute(newRecorder(), req, tags, "203.0.113.5"); handled {
+		gw := m.GuardResponse(newRecorder(), req, tags)
+		if handled, _ := m.HandleRoute(gw, req, tags, "203.0.113.5"); handled {
 			t.Fatalf("%s: handled", name)
 		}
+		ReleaseResponse(gw)
 		if body.n.Load() != 0 || sniffed.Load() != 0 {
 			t.Fatalf("%s: %d body bytes read, %d sniff calls", name, body.n.Load(), sniffed.Load())
 		}
@@ -285,9 +294,21 @@ func TestNothingIsReadForRoutesNotTaggedForThePlugin(t *testing.T) {
 	body := &countingReadCloser{r: strings.NewReader(strings.Repeat("a", 4000))}
 	req := httptest.NewRequest("POST", "http://example.com/upload", nil)
 	req.Body, req.ContentLength = body, 4000
-	m.HandleRoute(newRecorder(), req, []string{"waf"}, "203.0.113.5")
+	gw := m.GuardResponse(newRecorder(), req, []string{"waf"})
+	m.HandleRoute(gw, req, []string{"waf"}, "203.0.113.5")
 	if body.n.Load() != 4000 || sniffed.Load() != 1 {
 		t.Fatalf("tagged route: %d body bytes read, %d sniff calls", body.n.Load(), sniffed.Load())
+	}
+	ReleaseResponse(gw)
+
+	// The same route with a response the router did not guard: the sniff call
+	// is made on the headers alone and the body is not touched.
+	body = &countingReadCloser{r: strings.NewReader(strings.Repeat("a", 4000))}
+	req = httptest.NewRequest("POST", "http://example.com/upload", nil)
+	req.Body, req.ContentLength = body, 4000
+	m.HandleRoute(newRecorder(), req, []string{"waf"}, "203.0.113.5")
+	if body.n.Load() != 0 || sniffed.Load() != 2 {
+		t.Fatalf("unguarded response: %d body bytes read (want 0), %d sniff calls (want 2)", body.n.Load(), sniffed.Load())
 	}
 }
 

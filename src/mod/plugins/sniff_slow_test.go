@@ -109,6 +109,8 @@ func newSlowRig(t *testing.T, denyIf string) *slowRig {
 
 	core := dpcore.NewDynamicProxyCore(upURL, "", &dpcore.DpcoreOptions{})
 	g.front = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w, done := guardFront(p, w, r) // as the router does before plugin routing
+		defer done()
 		if handled, _ := p.HandleDynamicRoute(w, r, "203.0.113.5"); handled {
 			return
 		}

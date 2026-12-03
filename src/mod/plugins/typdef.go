@@ -33,6 +33,7 @@ type Plugin struct {
 
 	//Dynamic capture sniff bookkeeping (see dynamic_forwarder.go)
 	sniffInflight   atomic.Int64 //Sniff calls in flight
+	sniffWaiting    atomic.Int64 //Requests waiting for their body prefix
 	sniffBusyLog    atomic.Int64 //Last time the "too many sniff calls" line was logged
 	sniffDenyLog    atomic.Int64 //Last time the "plugin deny is off" line was logged
 	sniffPartialLog atomic.Int64 //Last time the "body prefix was late" line was logged

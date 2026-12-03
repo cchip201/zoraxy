@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"imuslab.com/zoraxy/mod/plugins"
 )
 
 /*
@@ -117,6 +119,11 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		//Plugin routing
 		if h.Parent.Option.PluginManager != nil {
+			//A plugin that reads a prefix of the request body gets a guarded response
+			//writer, used for the rest of this request: the connection is closed after
+			//a response that leaves part of an upload unread, never reused with it.
+			w = h.Parent.Option.PluginManager.GuardResponse(w, r, sep.Tags)
+			defer plugins.ReleaseResponse(w)
 			handled, denial := h.Parent.Option.PluginManager.HandleRoute(w, r, sep.Tags, h.Parent.GetClientIPForEndpoint(r, sep))
 			if denial != nil {
 				//A plugin rejected the request; log it like an access rule block

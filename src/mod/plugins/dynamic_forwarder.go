@@ -150,6 +150,26 @@ func sniffConcurrencyCap(limit int) int {
 	return c
 }
 
+// sniffMaxWaiting is the most requests per plugin that wait for their body
+// prefix at a time (each holds what its client has sent so far, at most the
+// prefix). It is lowered so that the prefixes at their worst stay in the
+// memory budget, but never below the number of sniff calls.
+var sniffMaxWaiting = 1024
+
+// sniffWaitCap is the most requests waiting for a body prefix of the given size.
+func sniffWaitCap(limit int) int {
+	c := sniffMaxWaiting
+	if limit > 0 {
+		if byMemory := sniffMemoryBudget / limit; byMemory < c {
+			c = byMemory
+		}
+	}
+	if floor := sniffConcurrencyCap(limit); c < floor {
+		c = floor
+	}
+	return c
+}
+
 // logEvery prints a line at most once a minute per counter, so a flood of
 // skipped requests cannot flood the log.
 func logEvery(last *atomic.Int64, format string, args ...any) {
@@ -187,16 +207,7 @@ func (p *Plugin) HandleDynamicRoute(w http.ResponseWriter, r *http.Request, clie
 		return false, nil
 	}
 
-	// A bounded number of sniff calls at a time. Beyond it the request is not
-	// sniffed (as if the plugin had skipped), never queued: a burst, or a
-	// plugin that stopped answering, cannot pile up requests or memory here.
 	limit := sniffBodyLimit(p.Spec.DynamicCaptureSniffBodyKB)
-	if n := p.sniffInflight.Add(1); n > int64(sniffConcurrencyCap(limit)) {
-		p.sniffInflight.Add(-1)
-		logEvery(&p.sniffBusyLog, "[plugins] %s: %d sniff calls in flight, requests are passed on without being sniffed until they finish", p.Spec.ID, n-1)
-		return false, nil
-	}
-	defer p.sniffInflight.Add(-1)
 
 	// Create an instance of CustomRequest with the original request's data
 	forwardReq := zoraxy_plugin.EncodeForwardRequestPayload(r, clientIP)
@@ -207,8 +218,28 @@ func (p *Plugin) HandleDynamicRoute(w http.ResponseWriter, r *http.Request, clie
 	// The client is never put on a deadline for this and is never answered an
 	// error because it is slow: a prefix that is late goes to the plugin as
 	// what arrived (marked partial) and the upload streams on to the upstream.
-	if limit > 0 && requestHasBody(r) {
-		partial, err := attachSniffBody(r, &forwardReq, limit)
+	// The body is read only for a response the router has guarded
+	// (GuardResponse): that is what keeps a connection with a half-read
+	// upload from being held, reused or left reading. An unguarded caller
+	// gets the headers sniffed and its body left alone.
+	if guard := guardOf(w); guard != nil && limit > 0 && requestHasBody(r) {
+		// A plugin that has all its sniff calls in flight is not waited for: the
+		// request is passed on at once, as before, not held for its prefix first.
+		if n := p.sniffInflight.Load(); n >= int64(sniffConcurrencyCap(limit)) {
+			logEvery(&p.sniffBusyLog, "[plugins] %s: %d sniff calls in flight, requests are passed on without being sniffed until they finish", p.Spec.ID, n)
+			return false, nil
+		}
+		// The wait for the prefix has a slot of its own, so uploads that wait
+		// do not use up the slots of the sniff calls: a burst of stalled
+		// uploads must not make every other request pass unsniffed. A wait
+		// holds at most the prefix, so the count follows the memory budget.
+		if n := p.sniffWaiting.Add(1); n > int64(sniffWaitCap(limit)) {
+			p.sniffWaiting.Add(-1)
+			logEvery(&p.sniffBusyLog, "[plugins] %s: %d requests are waiting for their body prefix, requests are passed on without being sniffed until some end", p.Spec.ID, n-1)
+			return false, nil
+		}
+		partial, err := attachSniffBody(r, &forwardReq, limit, guard)
+		p.sniffWaiting.Add(-1)
 		switch {
 		case err == nil:
 			if partial {
@@ -225,6 +256,17 @@ func (p *Plugin) HandleDynamicRoute(w http.ResponseWriter, r *http.Request, clie
 			return true, nil
 		}
 	}
+
+	// A bounded number of sniff calls at a time. Beyond it the request is not
+	// sniffed (as if the plugin had skipped), never queued: a burst, or a
+	// plugin that stopped answering, cannot pile up requests or memory here.
+	// The slot is held for the call only, not for the wait for the body.
+	if n := p.sniffInflight.Add(1); n > int64(sniffConcurrencyCap(limit)) {
+		p.sniffInflight.Add(-1)
+		logEvery(&p.sniffBusyLog, "[plugins] %s: %d sniff calls in flight, requests are passed on without being sniffed until they finish", p.Spec.ID, n-1)
+		return false, nil
+	}
+	defer p.sniffInflight.Add(-1)
 
 	// Encode the custom request object into JSON
 	jsonData, err := json.Marshal(forwardReq)
@@ -324,7 +366,7 @@ func requestHasBody(r *http.Request) bool {
 // client that is slower gets nothing but a later start, the plugin sees what
 // arrived (partial true, BodyTruncated and BodyPartial set) and the upload
 // streams on untouched. Only a failing body is an error.
-func attachSniffBody(r *http.Request, payload *zoraxy_plugin.DynamicSniffForwardRequest, limit int) (partial bool, err error) {
+func attachSniffBody(r *http.Request, payload *zoraxy_plugin.DynamicSniffForwardRequest, limit int, guard *routeGuard) (partial bool, err error) {
 	// One byte more than the limit tells whether the body is longer; a body
 	// that announces a shorter length is read to that length and no further.
 	want := int64(limit) + 1
@@ -333,6 +375,7 @@ func attachSniffBody(r *http.Request, payload *zoraxy_plugin.DynamicSniffForward
 	}
 	tee := newBodyTee(r.Body, int(want))
 	r.Body = tee // from here on the request carries the tee, whatever happens next
+	guard.attach(tee)
 
 	timer := time.NewTimer(sniffBodyWait)
 	defer timer.Stop()

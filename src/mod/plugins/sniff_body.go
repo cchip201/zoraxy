@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 // bodyTeeMinBuf is the first size of the capture buffer; it doubles up to the
@@ -34,6 +35,11 @@ type bodyTee struct {
 	wake    chan struct{} // the pump captured something (capacity 1)
 	done    chan struct{} // closed when the pump has ended
 	closeCh chan struct{} // closed by Close
+
+	// eof is set when the source answered io.EOF, to the pump or to the
+	// consumer: the client's body has then been read to its end and nothing
+	// of it is left on the connection. It never goes back to false.
+	eof atomic.Bool
 }
 
 // newBodyTee starts reading src into a buffer of at most max bytes.
@@ -84,6 +90,9 @@ func (t *bodyTee) pump() {
 			t.err = err
 		}
 		t.mu.Unlock()
+		if err == io.EOF {
+			t.eof.Store(true)
+		}
 		select {
 		case t.wake <- struct{}{}:
 		default:
@@ -154,7 +163,11 @@ func (t *bodyTee) Read(p []byte) (int, error) {
 				return 0, err
 			}
 			// The buffer was filled and replayed: the rest is the client's.
-			return t.src.Read(p)
+			n, err := t.src.Read(p)
+			if err == io.EOF {
+				t.eof.Store(true)
+			}
+			return n, err
 		}
 		t.mu.Unlock()
 		select {
@@ -164,6 +177,11 @@ func (t *bodyTee) Read(p []byte) (int, error) {
 		}
 	}
 }
+
+// sawEOF reports whether the client's body was read to its end, by the pump or
+// by whoever consumes the replay. Until then bytes of it may still be on the
+// connection, and a connection with unread body bytes must not be reused.
+func (t *bodyTee) sawEOF() bool { return t.eof.Load() }
 
 // Close ends the replay. The source is closed here when the pump is idle; when
 // a read is outstanding the pump closes it once that read returns, so Close
