@@ -39,6 +39,8 @@ func TestRSetXForwardedHeadersKeepsQueryString(t *testing.T) {
 		{"ShouldKeepQueryOnPath", "/a/b?probe=2489&x=1", "/a/b?probe=2489&x=1"},
 		{"ShouldKeepEncodedQuery", "/a?next=%2Fb%3Fc%3Dd", "/a?next=%2Fb%3Fc%3Dd"},
 		{"ShouldKeepEncodedPath", "/a%20b?x=1", "/a%20b?x=1"},
+		{"ShouldKeepEncodedSlashInPath", "/a%2Fb?x=1", "/a%2Fb?x=1"},
+		{"ShouldKeepBareQuestionMark", "/a?", "/a?"},
 	}
 
 	for _, tc := range testCases {
@@ -68,6 +70,9 @@ func TestRSetXOriginalHeadersKeepsQueryString(t *testing.T) {
 		{"ShouldKeepQueryOnRoot", "/?action=stream", "http://app.example.net/?action=stream"},
 		{"ShouldKeepQueryOnPath", "/a/b?probe=2489&x=1", "http://app.example.net/a/b?probe=2489&x=1"},
 		{"ShouldKeepEncodedQuery", "/a?next=%2Fb%3Fc%3Dd", "http://app.example.net/a?next=%2Fb%3Fc%3Dd"},
+		{"ShouldKeepEncodedPath", "/a%20b?x=1", "http://app.example.net/a%20b?x=1"},
+		{"ShouldKeepEncodedSlashInPath", "/a%2Fb?x=1", "http://app.example.net/a%2Fb?x=1"},
+		{"ShouldKeepBareQuestionMark", "/a?", "http://app.example.net/a?"},
 	}
 
 	for _, tc := range testCases {

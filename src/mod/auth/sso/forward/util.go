@@ -184,7 +184,10 @@ func rSetXOriginalHeaders(r, req *http.Request) {
 		Host:   r.Host,
 		Path:   r.URL.Path,
 		// Same defect as X-Forwarded-URI: without the query string the original URL is not the URL the user asked for.
-		RawQuery: r.URL.RawQuery,
+		// RawPath keeps an encoded path as it was sent (a %2F stays %2F) and ForceQuery keeps a bare trailing "?".
+		RawPath:    r.URL.RawPath,
+		RawQuery:   r.URL.RawQuery,
+		ForceQuery: r.URL.ForceQuery,
 	}
 
 	req.Header.Set(HeaderXOriginalMethod, r.Method)
