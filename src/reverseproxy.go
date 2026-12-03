@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -684,6 +685,34 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 	utils.SendOK(w)
 }
 
+// editedAuthMethod returns the auth method a rule has after an edit request.
+// posted is the "authprovider" form value: empty means the request did not name one
+// and the stored method stays; 0-4 sets that method; anything else is refused and
+// leaves the rule untouched.
+func editedAuthMethod(posted string, stored dynamicproxy.AuthMethod) (dynamicproxy.AuthMethod, error) {
+	posted = strings.TrimSpace(posted)
+	if posted == "" {
+		return stored, nil
+	}
+	authProviderType, err := strconv.Atoi(posted)
+	if err != nil {
+		return stored, errors.New("Invalid auth provider type")
+	}
+	switch authProviderType {
+	case 0:
+		return dynamicproxy.AuthMethodNone, nil
+	case 1:
+		return dynamicproxy.AuthMethodBasic, nil
+	case 2:
+		return dynamicproxy.AuthMethodForward, nil
+	case 3:
+		return dynamicproxy.AuthMethodOauth2, nil
+	case 4:
+		return dynamicproxy.AuthMethodZorxAuth, nil
+	}
+	return stored, errors.New("Invalid auth provider type")
+}
+
 /*
 ReverseProxyHandleEditEndpoint handles proxy endpoint edit
 (host only, for root use Default Site page to edit)
@@ -717,17 +746,11 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	utmURI, _ := utils.PostPara(r, "utmURI")
 	utmURI = strings.TrimSpace(utmURI)
 
-	// Auth Provider
+	// Auth Provider. Only a request that carries "authprovider" changes the auth method.
+	// A request without it (other edit forms, scripts) must keep what the rule has stored:
+	// an empty value used to be read as 0 (None), which switched off the sign-in of the
+	// rule on every save of an unrelated setting.
 	authProviderTypeStr, _ := utils.PostPara(r, "authprovider")
-	if authProviderTypeStr == "" {
-		authProviderTypeStr = "0"
-	}
-
-	authProviderType, err := strconv.Atoi(authProviderTypeStr)
-	if err != nil {
-		utils.SendErrorResponse(w, "Invalid auth provider type")
-		return
-	}
 
 	// Rate Limiting?
 	requireRateLimit, _ := utils.PostBool(r, "rate")
@@ -814,18 +837,12 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 			BasicAuthExceptionRules: []*dynamicproxy.BasicAuthExceptionRule{},
 		}
 	}
-	switch authProviderType {
-	case 1:
-		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodBasic
-	case 2:
-		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodForward
-	case 3:
-		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodOauth2
-	case 4:
-		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodZorxAuth
-	default:
-		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodNone
+	newAuthMethod, err := editedAuthMethod(authProviderTypeStr, newProxyEndpoint.AuthenticationProvider.AuthMethod)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
 	}
+	newProxyEndpoint.AuthenticationProvider.AuthMethod = newAuthMethod
 
 	disableAutoFallback, _ := utils.PostBool(r, "dAutoFallback")
 
