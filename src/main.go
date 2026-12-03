@@ -105,6 +105,7 @@ func main() {
 	}
 
 	SetupCloseHandler()
+	SetupReloadHandler()
 
 	//Read or create the system uuid
 	uuidRecord := *path_uuid

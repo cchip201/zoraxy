@@ -23,10 +23,12 @@ func newProxyTestEnv(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 
-	oldConf, oldRouter, oldLB, oldLogger := CONF_HTTP_PROXY, dynamicProxyRouter, loadBalancer, SystemWideLogger
+	oldConf, oldRouter, oldLB, oldLogger, oldLoaded := CONF_HTTP_PROXY, dynamicProxyRouter, loadBalancer, SystemWideLogger, proxyRulesLoaded.Load()
 	t.Cleanup(func() {
 		CONF_HTTP_PROXY, dynamicProxyRouter, loadBalancer, SystemWideLogger = oldConf, oldRouter, oldLB, oldLogger
+		proxyRulesLoaded.Store(oldLoaded)
 	})
+	proxyRulesLoaded.Store(true)
 
 	l, err := logger.NewFmtLogger()
 	if err != nil {
