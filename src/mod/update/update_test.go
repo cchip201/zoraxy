@@ -14,6 +14,7 @@ func TestGetVersionIntFromVersionNumber(t *testing.T) {
 		// suffix must not turn the version into 0, which would skip the upgrade routine of the release it is built from.
 		{"ShouldIgnoreSuffix", "3.3.5-cmc1", 335},
 		{"ShouldIgnoreSecondSuffix", "3.3.5-cmc2", 335},
+		{"ShouldIgnoreThirdSuffix", "3.3.5-cmc3", 335},
 		{"ShouldIgnoreBuildMetadata", "3.3.5+local", 335},
 	}
 
