@@ -10,9 +10,33 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"imuslab.com/zoraxy/mod/plugins/zoraxy_plugin"
 )
+
+// deadlineRecorder is a response recorder that accepts read deadlines like the
+// connection writers of a real server do; the plain recorder does not.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error {
+	d.deadlines = append(d.deadlines, t)
+	return nil
+}
+
+func newRecorder() *deadlineRecorder {
+	return &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+}
+
+// enableDeny turns the plugin deny (286) on for one test; it is off by default.
+func enableDeny(t *testing.T) {
+	t.Helper()
+	SetPluginDenyEnabled(true)
+	t.Cleanup(func() { SetPluginDenyEnabled(false) })
+}
 
 // startSniffPlugin runs a fake plugin sniff endpoint on 127.0.0.1 and returns a
 // Plugin that points at it, plus a counter of how many times the ingress was hit.
@@ -48,12 +72,13 @@ func startSniffPlugin(t *testing.T, sniff http.HandlerFunc) (*Plugin, *int, func
 }
 
 func TestHandleDynamicRoute_DenyWithDefaultStatus(t *testing.T) {
+	enableDeny(t)
 	p, ingressHits, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(int(zoraxy_plugin.ControlStatusCode_DENY))
 	})
 	defer stop()
 
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	req := httptest.NewRequest("GET", "http://example.com/admin?id=1%20OR%201=1", nil)
 	handled, denial := p.HandleDynamicRoute(rec, req, "203.0.113.5")
 	if !handled {
@@ -71,13 +96,14 @@ func TestHandleDynamicRoute_DenyWithDefaultStatus(t *testing.T) {
 }
 
 func TestHandleDynamicRoute_DenyWithPluginStatus(t *testing.T) {
+	enableDeny(t)
 	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Zoraxy-Deny-Status", strconv.Itoa(http.StatusTooManyRequests))
 		w.WriteHeader(int(zoraxy_plugin.ControlStatusCode_DENY))
 	})
 	defer stop()
 
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	p.HandleDynamicRoute(rec, httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected plugin-chosen 429, got %d", rec.Code)
@@ -85,13 +111,14 @@ func TestHandleDynamicRoute_DenyWithPluginStatus(t *testing.T) {
 }
 
 func TestHandleDynamicRoute_DenyIgnoresNonErrorStatus(t *testing.T) {
+	enableDeny(t)
 	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Zoraxy-Deny-Status", "200")
 		w.WriteHeader(int(zoraxy_plugin.ControlStatusCode_DENY))
 	})
 	defer stop()
 
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	p.HandleDynamicRoute(rec, httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("a deny must never turn into a success status, got %d", rec.Code)
@@ -104,7 +131,7 @@ func TestHandleDynamicRoute_SkipStillFallsThrough(t *testing.T) {
 	})
 	defer stop()
 
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	if handled, denial := p.HandleDynamicRoute(rec, httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5"); handled || denial != nil {
 		t.Fatal("skip must not count as handled")
 	}
@@ -122,7 +149,7 @@ func TestSniffHandler_DenyHelperSetsHeaders(t *testing.T) {
 
 	payload := zoraxy_plugin.EncodeForwardRequestPayload(httptest.NewRequest("GET", "http://example.com/x", nil), "203.0.113.5")
 	body, _ := json.Marshal(payload)
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sniff/", bytes.NewReader(body)))
 
 	if rec.Code != int(zoraxy_plugin.ControlStatusCode_DENY) {
@@ -134,6 +161,7 @@ func TestSniffHandler_DenyHelperSetsHeaders(t *testing.T) {
 }
 
 func TestHandleDynamicRoute_DenyReportsSanitisedReason(t *testing.T) {
+	enableDeny(t)
 	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Zoraxy-Deny-Status", "429")
 		w.Header().Set("X-Zoraxy-Deny-Reason", "WAF: SQL injection (942100)")
@@ -141,7 +169,7 @@ func TestHandleDynamicRoute_DenyReportsSanitisedReason(t *testing.T) {
 	})
 	defer stop()
 
-	_, denial := p.HandleDynamicRoute(httptest.NewRecorder(), httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
+	_, denial := p.HandleDynamicRoute(newRecorder(), httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
 	if denial == nil || denial.Status != http.StatusTooManyRequests || denial.Reason != "WAF-SQL-injection-942100" || denial.Plugin == "" || denial.Plugin != sanitizeDenyReason(p.Spec.ID) {
 		t.Fatalf("unexpected denial %+v", denial)
 	}
@@ -185,7 +213,7 @@ func TestHandleDynamicRoute_BodyPrefixWithTheOneSniffCall(t *testing.T) {
 	p.Spec.DynamicCaptureSniffBodyKB = 1
 
 	body := strings.Repeat("0123456789", 200) // 2000 bytes, prefix is 1024
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader(body))
 	if handled, _ := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled {
 		t.Fatal("accept must be handled")
@@ -202,6 +230,7 @@ func TestHandleDynamicRoute_BodyPrefixWithTheOneSniffCall(t *testing.T) {
 }
 
 func TestHandleDynamicRoute_BodyThenDeny(t *testing.T) {
+	enableDeny(t)
 	p, ingressHits, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(string(decodeSniff(t, r).Body), "' OR 1=1") {
 			w.WriteHeader(int(zoraxy_plugin.ControlStatusCode_DENY))
@@ -212,7 +241,7 @@ func TestHandleDynamicRoute_BodyThenDeny(t *testing.T) {
 	defer stop()
 	p.Spec.DynamicCaptureSniffBodyKB = 64
 
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader("user=admin' OR 1=1--"))
 	if handled, denial := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled || denial == nil {
 		t.Fatal("a deny based on the body must be handled and reported")
@@ -232,7 +261,7 @@ func TestHandleDynamicRoute_BodyThenSkipKeepsBodyForUpstream(t *testing.T) {
 
 	body := strings.Repeat("x", 5000)
 	req := httptest.NewRequest("POST", "http://example.com/upload", strings.NewReader(body))
-	if handled, _ := p.HandleDynamicRoute(httptest.NewRecorder(), req, "203.0.113.5"); handled {
+	if handled, _ := p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5"); handled {
 		t.Fatal("skip must not be handled")
 	}
 	rest, err := io.ReadAll(req.Body)
@@ -251,10 +280,10 @@ func TestHandleDynamicRoute_NoBodyUnlessDeclaredAndPresent(t *testing.T) {
 
 	// Not declared: headers only, as before.
 	req := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader("user=a"))
-	p.HandleDynamicRoute(httptest.NewRecorder(), req, "203.0.113.5")
+	p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5")
 	// Declared, but the request has no body.
 	p.Spec.DynamicCaptureSniffBodyKB = 64
-	p.HandleDynamicRoute(httptest.NewRecorder(), httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
+	p.HandleDynamicRoute(newRecorder(), httptest.NewRequest("GET", "http://example.com/", nil), "203.0.113.5")
 	if len(calls) != 2 || calls[0].BodyIncluded || calls[1].BodyIncluded {
 		t.Fatalf("no body may be sent unless declared and present: %+v", calls)
 	}
@@ -286,7 +315,7 @@ func TestHandleDynamicRoute_BodyPrefixAtTheLimitEdges(t *testing.T) {
 			if chunked {
 				req.ContentLength = -1 // what the server sets for Transfer-Encoding: chunked
 			}
-			if handled, _ := p.HandleDynamicRoute(httptest.NewRecorder(), req, "203.0.113.5"); handled {
+			if handled, _ := p.HandleDynamicRoute(newRecorder(), req, "203.0.113.5"); handled {
 				t.Fatalf("n=%d chunked=%v: skip must not be handled", n, chunked)
 			}
 			want := min(n, 1024)
@@ -320,7 +349,7 @@ func TestHandleDynamicRoute_AbortedUploadIsAnsweredNotForwarded(t *testing.T) {
 	})
 	defer stop()
 	p.Spec.DynamicCaptureSniffBodyKB = 64
-	rec := httptest.NewRecorder()
+	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/login", nil)
 	req.Body, req.ContentLength = &failingBody{}, 5000
 	if handled, denial := p.HandleDynamicRoute(rec, req, "203.0.113.5"); !handled || denial != nil {

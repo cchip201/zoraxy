@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"imuslab.com/zoraxy/mod/auth"
@@ -29,6 +30,12 @@ type Plugin struct {
 	dynamicRouteProxy *dpcore.ReverseProxy            //The reverse proxy for the dynamic route
 	process           *exec.Cmd                       //The process of the plugin
 	SupportHotRebuild bool                            //Whether the plugin source code exists in the plugin folder tree
+
+	//Dynamic capture sniff bookkeeping (see dynamic_forwarder.go)
+	sniffInflight   atomic.Int64 //Sniff calls in flight
+	sniffBusyLog    atomic.Int64 //Last time the "too many sniff calls" line was logged
+	sniffDenyLog    atomic.Int64 //Last time the "plugin deny is off" line was logged
+	sniffNoDeadline atomic.Int64 //Last time the "no read deadline" line was logged
 }
 
 type ManagerOptions struct {

@@ -84,6 +84,9 @@ var (
 	/* Logging Configuration Flags */
 	enableLog = flag.Bool("enablelog", true, "Enable system wide logging, set to false for writing log to STDOUT only")
 
+	/* Plugin Configuration Flags */
+	allowPluginDeny = flag.Bool("plugin_deny", false, "Let a dynamic capture plugin reject requests (status 286). Off: a plugin that asks is treated as having skipped the request")
+
 	/* Statistics Configuration Flags */
 	statsMaxEntriesPerMap = flag.Int("stats_max_entries", 20000, "Soft-cap per-dimension statistics maps at N entries; when exceeded the entries with the lowest request counts are dropped first (0 = unbounded)")
 

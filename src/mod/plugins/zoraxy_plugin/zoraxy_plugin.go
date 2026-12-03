@@ -33,7 +33,7 @@ const (
 	ControlStatusCode_CAPTURED  ControlStatusCode = 280 //Traffic captured by plugin, ask Zoraxy not to process the traffic
 	ControlStatusCode_UNHANDLED ControlStatusCode = 284 //Traffic not handled by plugin, ask Zoraxy to process the traffic
 	ControlStatusCode_ERROR     ControlStatusCode = 580 //Error occurred while processing the traffic, ask Zoraxy to process the traffic and log the error
-	ControlStatusCode_DENY      ControlStatusCode = 286 //Dynamic capture sniff only: ask Zoraxy to reject the request with the status in X-Zoraxy-Deny-Status (default 403) and not forward it
+	ControlStatusCode_DENY      ControlStatusCode = 286 //Dynamic capture sniff only: ask Zoraxy to reject the request with the status in X-Zoraxy-Deny-Status (default 403) and not forward it. Zoraxy honours it only when started with -plugin_deny; otherwise it counts as a skip
 )
 
 type SubscriptionEvent struct {
@@ -106,6 +106,10 @@ type IntroSpect struct {
 		plugins that must look at the body (e.g. a WAF). 0 = headers only. Capped
 		at 1024. Zoraxy reads the prefix before the sniff call and passes the
 		complete, unchanged body on to the upstream or the ingress afterwards.
+		The client has 10 seconds to deliver the prefix (408 otherwise), only
+		requests of routes tagged for the plugin are read, and the number of
+		sniff calls in flight per plugin is capped (64, fewer for a large
+		prefix); a request beyond the cap is passed on without being sniffed.
 	*/
 	DynamicCaptureSniffBodyKB int `json:"dynamic_capture_sniff_body_kb,omitempty"`
 
