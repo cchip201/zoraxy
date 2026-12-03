@@ -25,10 +25,12 @@ import (
 	with them, the same way the web UI changes a rule at runtime: prepare the new
 	routing handler, then swap it into the running router.
 
-	What it covers: the host rules and root.config in the proxy rule folder.
-	What it does not: the access rules, redirects, stream proxy rules, certificates,
-	plugin groups and the other settings files, and the binary itself. A change to any
-	of those still needs a restart.
+	What it covers: the host rules and root.config in the proxy rule folder, and the
+	list of loaded certificates, which is read from the certificate folder again the
+	way a restart reads it.
+	What it does not: the access rules, redirects, stream proxy rules, plugin groups
+	and the other settings files, and the binary itself. A change to any of those
+	still needs a restart.
 
 	Triggers: POST /api/proxy/reload (management session) and SIGHUP to the process.
 */
