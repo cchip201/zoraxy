@@ -133,12 +133,18 @@ type DynamicSniffForwardRequest struct {
 
 	// Only set when the plugin declared dynamic_capture_sniff_body_kb and the
 	// request has a body. Body holds at most that many KiB of the client's
-	// request body; BodyTruncated tells whether the body was longer. This is
-	// the only place the client's body appears: GetRequest() is the sniff
-	// call itself, its body is this JSON document.
+	// request body; BodyTruncated tells whether the body was longer than Body
+	// or may be (see BodyPartial). BodyPartial is set when the client had not
+	// delivered the whole prefix when Zoraxy stopped waiting for it (a slow
+	// or paused upload): Body is what had arrived, BodyTruncated is set too,
+	// and the request is forwarded with its complete body, never answered with
+	// an error for being slow. This is the only place the client's body
+	// appears: GetRequest() is the sniff call itself, its body is this JSON
+	// document.
 	BodyIncluded  bool   `json:"body_included,omitempty"`
 	Body          []byte `json:"body,omitempty"`
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
+	BodyPartial   bool   `json:"body_partial,omitempty"`
 
 	/* Internal use */
 	denyStatus  int           `json:"-"`

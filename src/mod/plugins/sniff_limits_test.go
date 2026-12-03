@@ -1,10 +1,8 @@
 package plugins
 
 import (
-	"bufio"
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +15,7 @@ import (
 )
 
 // Backlog 2489.20, fix 5: what a dynamic capture sniffer can cost Zoraxy.
-// A read deadline and a size cap on the body prefix, a cap on sniff calls in
+// A bounded wait and a size cap on the body prefix, a cap on sniff calls in
 // flight, a sniff client bound to the request's context and a timeout, nothing
 // read for routes that are not tagged for the plugin, and the plugin deny (286)
 // off unless it is turned on.
@@ -46,57 +44,21 @@ func serveThrough(t *testing.T, p *Plugin, results chan<- [2]any) string {
 	return srv.Listener.Addr().String()
 }
 
-// A client that sends the headers of a large POST and then stalls must not
-// hold the request: it is answered 408 once the prefix deadline passes.
-func TestSniffBodyReadDeadline(t *testing.T) {
-	setVar(t, &sniffBodyReadTimeout, 300*time.Millisecond)
-	p, ingressHits, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotImplemented) })
-	defer stop()
-	p.Spec.DynamicCaptureSniffBodyKB = 64
-	addr := serveThrough(t, p, nil)
-
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	start := time.Now()
-	io.WriteString(conn, "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100000\r\n\r\n0123456789")
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	took := time.Since(start)
-	if err != nil || !strings.Contains(line, " 408 ") {
-		t.Fatalf("a stalled upload must be answered 408, got %q (err %v) after %v", line, err, took)
-	}
-	if took > 3*time.Second {
-		t.Fatalf("answered after %v, the prefix deadline is 300 ms", took)
-	}
-	if *ingressHits != 0 {
-		t.Fatal("the stalled request reached the plugin ingress")
-	}
-}
-
-// The deadline covers the prefix only: the rest of the body is not limited by
-// it and the deadline is lifted again.
-func TestSniffBodyReadDeadlineIsLiftedAfterThePrefix(t *testing.T) {
-	var got zoraxy_plugin.DynamicSniffForwardRequest
-	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
-		got = decodeSniff(t, r)
-		w.WriteHeader(http.StatusNotImplemented)
-	})
+// No deadline is ever put on the client connection for the sniff: a deadline
+// that expires makes net/http cancel the request, which is what answered a slow
+// uploader 408. The prefix is waited for, not timed out.
+func TestSniffNeverPutsADeadlineOnTheConnection(t *testing.T) {
+	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotImplemented) })
 	defer stop()
 	p.Spec.DynamicCaptureSniffBodyKB = 1
 	rec := newRecorder()
 	req := httptest.NewRequest("POST", "http://example.com/upload", strings.NewReader(strings.Repeat("a", 5000)))
 	p.HandleDynamicRoute(rec, req, "203.0.113.5")
-	if !got.BodyIncluded || len(got.Body) != 1024 {
-		t.Fatalf("prefix not attached: %+v", got.BodyIncluded)
+	if len(rec.deadlines) != 0 {
+		t.Fatalf("the sniff put %d read deadline(s) on the connection: %v", len(rec.deadlines), rec.deadlines)
 	}
-	if len(rec.deadlines) != 2 || rec.deadlines[0].IsZero() || !rec.deadlines[1].IsZero() {
-		t.Fatalf("want a deadline set for the prefix and lifted after, got %v", rec.deadlines)
-	}
-	if d := time.Until(rec.deadlines[0]); d > sniffBodyReadTimeout || d < sniffBodyReadTimeout-2*time.Second {
-		t.Fatalf("deadline is %v away, want about %v", d, sniffBodyReadTimeout)
+	if rest, err := io.ReadAll(req.Body); err != nil || len(rest) != 5000 {
+		t.Fatalf("upstream got %d of 5000 bytes (err %v)", len(rest), err)
 	}
 }
 
@@ -112,9 +74,9 @@ func (c *countingReadCloser) Read(p []byte) (int, error) {
 }
 func (c *countingReadCloser) Close() error { return nil }
 
-// A connection that cannot take a read deadline gets no body read at all, so a
-// slow client can never hold the request through the sniffer.
-func TestSniffBodyIsNotReadWithoutAReadDeadline(t *testing.T) {
+// The body is read whatever the response writer supports: the sniff does not
+// depend on a read deadline any more.
+func TestSniffBodyIsReadWhateverTheWriterSupports(t *testing.T) {
 	var got zoraxy_plugin.DynamicSniffForwardRequest
 	p, _, stop := startSniffPlugin(t, func(w http.ResponseWriter, r *http.Request) {
 		got = decodeSniff(t, r)
@@ -126,11 +88,11 @@ func TestSniffBodyIsNotReadWithoutAReadDeadline(t *testing.T) {
 	req := httptest.NewRequest("POST", "http://example.com/upload", nil)
 	req.Body, req.ContentLength = body, 3000
 	p.HandleDynamicRoute(httptest.NewRecorder(), req, "203.0.113.5") // a plain recorder: no deadline support
-	if body.n.Load() != 0 {
-		t.Fatalf("%d body bytes were read although the read could not be bounded", body.n.Load())
+	if body.n.Load() != 3000 {
+		t.Fatalf("%d of 3000 body bytes were read", body.n.Load())
 	}
-	if got.BodyIncluded {
-		t.Fatal("a body was sent to the plugin")
+	if !got.BodyIncluded || len(got.Body) != 3000 || got.BodyTruncated || got.BodyPartial {
+		t.Fatalf("the plugin got a wrong body: included=%v len=%d truncated=%v partial=%v", got.BodyIncluded, len(got.Body), got.BodyTruncated, got.BodyPartial)
 	}
 }
 

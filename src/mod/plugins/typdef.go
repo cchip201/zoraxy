@@ -35,7 +35,7 @@ type Plugin struct {
 	sniffInflight   atomic.Int64 //Sniff calls in flight
 	sniffBusyLog    atomic.Int64 //Last time the "too many sniff calls" line was logged
 	sniffDenyLog    atomic.Int64 //Last time the "plugin deny is off" line was logged
-	sniffNoDeadline atomic.Int64 //Last time the "no read deadline" line was logged
+	sniffPartialLog atomic.Int64 //Last time the "body prefix was late" line was logged
 }
 
 type ManagerOptions struct {

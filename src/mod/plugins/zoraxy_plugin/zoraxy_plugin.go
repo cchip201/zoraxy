@@ -106,7 +106,9 @@ type IntroSpect struct {
 		plugins that must look at the body (e.g. a WAF). 0 = headers only. Capped
 		at 1024. Zoraxy reads the prefix before the sniff call and passes the
 		complete, unchanged body on to the upstream or the ingress afterwards.
-		The client has 10 seconds to deliver the prefix (408 otherwise), only
+		A request waits at most 10 seconds for the prefix; a slower client is
+		never answered an error for it: the plugin gets what had arrived
+		(body_partial and body_truncated set) and the upload streams on. Only
 		requests of routes tagged for the plugin are read, and the number of
 		sniff calls in flight per plugin is capped (64, fewer for a large
 		prefix); a request beyond the cap is passed on without being sniffed.
